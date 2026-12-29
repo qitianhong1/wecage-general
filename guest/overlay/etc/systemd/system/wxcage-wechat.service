@@ -1,0 +1,13 @@
+[Unit]
+Description=Download WeChat from Tencent on first start
+Requires=wxcage-data.service
+After=wxcage-data.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/wxcage/get-wechat
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

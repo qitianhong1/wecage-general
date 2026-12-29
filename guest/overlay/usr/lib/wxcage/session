@@ -1,0 +1,23 @@
+#!/bin/sh
+export DISPLAY=:0 XAUTHORITY=/run/wxcage-x/auth LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8
+export XMODIFIERS=@im=fcitx QT_IM_MODULE=fcitx GTK_IM_MODULE=fcitx XDG_SESSION_TYPE=x11
+scale=$(sed -n 's/.*wx\.scale=\([0-9.]*\).*/\1/p' /proc/cmdline); scale=${scale:-1}
+export QT_AUTO_SCREEN_SCALE_FACTOR=0 QT_SCALE_FACTOR=$scale
+for i in $(seq 100); do xset q >/dev/null 2>&1 && break; sleep 0.1; done
+xset s off -dpms
+printf 'Xft.dpi: %s\n' "$(awk "BEGIN{print int(96*$scale)}")" | xrdb -nocpp -merge 2>/dev/null
+systemctl --user import-environment DISPLAY XAUTHORITY XMODIFIERS LANG 2>/dev/null
+/usr/lib/wxcage/follow-size &
+openbox --config-file /etc/xdg/openbox/wxcage.xml &
+mkdir -p ~/.config/fcitx5/conf
+printf 'Font="Noto Sans CJK SC %s"\nMenuFont="Noto Sans CJK SC %s"\nPerScreenDPI=False\n' "$(awk "BEGIN{print int(11*$scale)}")" "$(awk "BEGIN{print int(11*$scale)}")" > ~/.config/fcitx5/conf/classicui.conf
+# Pinyin from the start, Shift for English. Not only Ctrl+Space: macOS keeps that one for itself.
+printf '[Hotkey]\nEnumerateWithTriggerKeys=True\n[Hotkey/TriggerKeys]\n0=Control+space\n1=Shift+Shift_L\n2=Shift+Shift_R\n[Hotkey/AltTriggerKeys]\n[Behavior]\nActiveByDefault=True\nShareInputState=All\n' > ~/.config/fcitx5/config
+fcitx5 -d --replace >/dev/null 2>&1
+while :; do [ -e /run/wxcage/noshare ] || spice-vdagent -x >/dev/null 2>&1; sleep 1; done & # clipboard shared with the Mac
+/usr/lib/wxcage/fill-window &
+while :; do
+  while [ ! -x /opt/wechat/wechat ] || [ -e /run/wxcage/hold ]; do sleep 0.5; done
+  /opt/wechat/wechat >/dev/null 2>&1
+  sleep 1
+done

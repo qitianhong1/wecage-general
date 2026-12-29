@@ -1,0 +1,10 @@
+# Built by the scripts, too big for git
+/build/
+/out/
+.DS_Store
+__pycache__/
+# Never in here: the DeepSeek key, the API token and WeChat's data live in ~/Library/Application Support/WeChatCage
+deepseek-key
+api-token
+*.img
+*.dmg

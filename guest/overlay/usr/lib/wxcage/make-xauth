@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+f=/run/wxcage-x/auth; rm -f $f; : > $f
+xauth -q -f $f add :0 . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+chown wx:wx $f; chmod 600 $f; chmod 755 /run/wxcage-x

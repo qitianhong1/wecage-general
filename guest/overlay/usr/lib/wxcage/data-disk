@@ -1,0 +1,16 @@
+#!/bin/sh
+# The data disk holds WeChat itself and the login, so the system disk can be replaced on upgrade.
+set -eu
+mkdir -p /run/wxcage /data
+if ! blkid /dev/vdb >/dev/null 2>&1; then
+  mkfs.ext4 -q -L wxdata /dev/vdb
+fi
+mountpoint -q /data || { fsck.ext4 -p /dev/vdb || [ $? -le 1 ]; mount -o noatime,discard /dev/vdb /data; }
+mkdir -p /data/home /data/app
+[ -d /data/home/wx ] || cp -a /etc/skel /data/home/wx
+chown -R --from=root wx:wx /data/home/wx
+mountpoint -q /home || mount --bind /data/home /home
+tz=$(sed -n 's/.*wx\.tz=\([^ ]*\).*/\1/p' /proc/cmdline)
+case "$tz" in *..*|/*) tz= ;; esac
+[ -n "$tz" ] && [ -f "/usr/share/zoneinfo/$tz" ] && ln -sfn "/usr/share/zoneinfo/$tz" /etc/localtime
+exit 0

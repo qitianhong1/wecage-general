@@ -1,0 +1,7 @@
+#!/bin/sh
+# Match the X screen to the Mac window whenever it is resized.
+apply() { o=$(xrandr | awk '/ connected/{print $1; exit}'); [ -n "$o" ] && xrandr --output "$o" --auto; xsetroot -solid "#ededed"; }
+apply
+udevadm monitor --udev --subsystem-match=drm | while read -r l; do
+  case "$l" in *change*) sleep 0.1; apply ;; esac
+done

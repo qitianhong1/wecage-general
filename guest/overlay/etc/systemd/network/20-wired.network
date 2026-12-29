@@ -1,0 +1,6 @@
+[Match]
+Type=ether
+[Network]
+DHCP=yes
+[DHCPv4]
+UseDomains=no

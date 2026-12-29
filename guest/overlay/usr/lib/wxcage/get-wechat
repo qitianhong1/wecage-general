@@ -1,0 +1,33 @@
+#!/bin/sh
+# Installs or updates WeChat from Tencent's own download address. "get-wechat --update" replaces it.
+set -eu
+url=https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_arm64.deb
+st=/run/wxcage/install.json
+say() { printf '{"phase":"%s","percent":%s,"detail":"%s"}\n' "$1" "$2" "${3:-}" > $st.new; chmod 644 $st.new; mv $st.new $st; }
+mkdir -p /run/wxcage
+if [ -x /data/app/current/opt/wechat/wechat ] && [ "${1:-}" != --update ]; then say ready 100; exit 0; fi
+deb=/data/app/wechat.deb.part
+say downloading 0
+total=$(curl -fsSIL --proto =https --proto-redir =https -m 30 "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{n=$2} END{print n+0}')
+[ "$total" -gt 50000000 ] || { say error 0 network; exit 1; }
+[ -f $deb ] && [ "$(stat -c %s $deb)" -gt "$total" ] && rm -f $deb
+if [ ! -f $deb ] || [ "$(stat -c %s $deb)" -lt "$total" ]; then
+  curl -fsSL --proto =https --proto-redir =https -C - --retry 20 --retry-all-errors --retry-delay 3 -o $deb "$url" & pid=$!
+  while kill -0 $pid 2>/dev/null; do
+    have=$(stat -c %s $deb 2>/dev/null || echo 0); say downloading $((have*100/total)); sleep 1
+  done
+  wait $pid || { say error 0 network; exit 1; }
+fi
+say installing 100
+if [ "$(stat -c %s $deb)" != "$total" ] || [ "$(dpkg-deb -f $deb Package Architecture | tr '\n' ' ')" != "Package: wechat Architecture: arm64 " ]; then
+  rm -f $deb; say error 0 package; exit 1
+fi
+ver=$(dpkg-deb -f $deb Version | tr -cd '0-9A-Za-z.~+-')
+new=/data/app/$ver
+rm -rf "$new.tmp"; mkdir -p "$new.tmp"
+dpkg-deb -x $deb "$new.tmp" || { rm -rf "$new.tmp" $deb; say error 0 package; exit 1; }
+rm -rf "$new"; mv "$new.tmp" "$new"
+ln -sfn "$ver" /data/app/current
+rm -f $deb
+for d in /data/app/*/; do d=${d%/}; [ "$d" = /data/app/current ] || [ "$d" = "$new" ] || rm -rf "$d"; done
+say ready 100 "$ver"

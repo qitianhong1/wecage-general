@@ -1,0 +1,13 @@
+[Unit]
+Description=WeChat display
+After=systemd-udev-settle.service systemd-modules-load.service
+Wants=systemd-udev-settle.service
+Conflicts=getty@tty1.service
+[Service]
+RuntimeDirectory=wxcage-x
+ExecStartPre=/usr/lib/wxcage/make-xauth
+ExecStart=/usr/lib/xorg/Xorg :0 vt1 -keeptty -novtswitch -nolisten tcp -background none -auth /run/wxcage-x/auth
+Restart=always
+RestartSec=1
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,2 @@
+/dev/vda / ext4 rw,noatime,discard,errors=remount-ro 0 1
+tmpfs /tmp tmpfs nosuid,nodev,size=50% 0 0

@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+# Keep the main chat window filling the screen; login and dialog windows stay centred at their own size.
+# There is no taskbar or tray here, so a minimised main window is brought straight back. If no window is left at all,
+# start WeChat again: the running copy shows itself.
+import os, subprocess, time
+def run(*a):
+    return subprocess.run(a, capture_output=True, text=True).stdout
+hidden, last, mains = 0, None, set()
+while True:
+    try:
+        sw, sh = map(int, run('xdotool', 'getdisplaygeometry').split())
+        wins = run('xdotool', 'search', '--onlyvisible', '--class', '^wechat$').split()
+        shown, resized = False, last not in (None, (sw, sh))
+        last = (sw, sh)
+        for w in wins:
+            g = dict(l.split('=') for l in run('xdotool', 'getwindowgeometry', '--shell', w).split() if '=' in l)
+            x, y, ww, hh = (int(g[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT'))
+            shown = shown or (ww > 100 and hh > 100)
+            name = run('xdotool', 'getwindowname', w).strip()
+            # The login window is small and upright. The main one starts wide, but may be upright once it fills a tall screen.
+            main = name in ('微信', 'WeChat', 'Weixin') and (w in mains or ww * 10 > hh * 11 or (ww * 10 > sw * 6 and hh * 10 > sh * 6))
+            if main:
+                mains.add(w)
+            if main and (x, y, ww, hh) != (0, 0, sw, sh):
+                run('xdotool', 'windowmove', w, '0', '0', 'windowsize', w, str(sw), str(sh))
+            elif resized and ww > 100 and hh > 100 and (ww, hh) != (sw, sh):
+                run('xdotool', 'windowmove', w, str(max(0, (sw - ww) // 2)), str(max(0, (sh - hh) // 2)))
+        gone = mains - set(wins)
+        if gone:
+            mains &= set(run('xdotool', 'search', '--class', '^wechat$').split())
+            for w in gone & mains:
+                run('xdotool', 'windowactivate', w)  # openbox restores a minimised window and ignores a closed one
+        alive = run('pgrep', '-x', 'wechat').strip()
+        hidden = 0 if shown or not alive else hidden + 1
+        if hidden >= 12:
+            hidden = -12
+            subprocess.Popen(['/opt/wechat/wechat'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (ValueError, KeyError, OSError):
+        pass
+    time.sleep(0.7)
