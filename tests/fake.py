@@ -44,6 +44,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 n_=who.get(x['to'].replace(' ',''),'')
                 if n_.startswith('老'): x['to']=n_+'：'+x['to']; x['follow']=not x['at']
             for x in r['replies']:
+                if '表格' in x['to']: x['text']='这个我发不了' if '骗人' in str(q['messages'][-1]['content']) and '嘴硬' not in x['to'] else '在弄了，马上发你'
                 if '看图' in x['to']: x.update(image=0 if big else 1,text='看清了' if big else '看不清')
             print('   ->',[(x['to'],x['text']) for x in r['replies']],flush=True)
             b=json.dumps({"usage":{"total_tokens":1500},"choices":[{"message":{"content":json.dumps(r)}}]}).encode()

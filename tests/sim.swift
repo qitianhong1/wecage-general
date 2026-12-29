@@ -101,10 +101,13 @@ struct Problem: LocalizedError { let t: String; init(_ s: String) { t = s }; var
         var l = Limits(); let t = Date(); ok(l.wait("G", t) == 0, "limits: first goes"); l.add("G", t)
         ok(l.wait("G", t + 1) == 1 && l.wait("G", t + 3) == 0 && l.wait("H", t + 1) == 0, "limits: 2 s apart, per group")
         for i in 1..<60 { l.add("G", t + Double(i) * 20) }; ok(l.wait("G", t + 700) == nil && l.wait("G", t + 3700) != nil, "limits: 60 an hour")
+        ok(Names.row("某地CN003 店", "CN") && Names.has("CN001示例某某店", "CN") && !Names.has("某某售后群", "CN"), "CN alone finds every name with CN in it")
         ok(Names.has("CN001示例某某店", "CN*") && Names.has("ＣＮ8店", "CN*") && !Names.has("示例CN001", "CN*") && !Names.has("x", "*"), "CN* finds every name beginning with CN")
         ok(Names.row("CN001示例某某…", is: "CN001示例某某店分部") && !Names.row("CN001示例某某…", is: "CN002示例某某店分部") && !Names.row("CN00", is: "CN001") && Names.row("tests群", is: "tests群"), "a row and the title of its chat")
         func old(_ t: String) -> Bool { Screen.Row(name: "x", unread: true, x: 0, y: 0, called: false, time: t).old }
         ok(!["19:31", "8:05", "昨天", "昨天 19:31", "", "下午3:20"].contains(where: old) && ["星期五", "12/26", "2025/12/26"].allSatisfy(old), "how old a row of the list is")
+        for x in ["快了，整理得差不多了，弄好直接发你", "在弄的，图里列错位了得一行行对，马上发你", "真弄好了，马上把表格发出来", "没骗你，确实弄好了，这就贴出来", "行，这就贴，货号、尺码一起发出来", "你把原表发我，我直接给你转", "嗯，在呢，原表发我我就转好给你", "我查一下", "稍等", "等会告诉你", "我帮你问问", "交给我"] { ok(Limits.promises(x), "a promise: \(x)") }
+        for x in ["这个我发不了", "表格我弄不了，你找别人要一下", "现在给不了，别等我", "图里是两件AB1234，折后1000.50", "你弄好了吗", "你自己看一眼吧", "他们在处理", "没有在弄", "南京今天阴，0 到 10 度", "在呢，啥事", "周末去爬山挺好", "这个没查到，你自己看一眼吧", "明天下雨，记得带伞", "确实贵"] { ok(!Limits.promises(x), "no promise: \(x)") }
         for x in ["看 http://a.b", "加我 13800138000", "去 abc.com 看", "6222 0212 3456 7890", "138 0013 8000", "单号 12345678", "0755-1234567"] { ok(Limits.risky(x), "held back: \(x)") }
         for x in ["马上可以取了", "2026 年 12 月 29 日", "100 块", "两件AB1234 50折 各500.25，总计2001，折后付款1000.50", "2001 1000 两个价", "2026-12-29 12:30", "Model 3 挺好的"] { ok(!Limits.risky(x), "fine: \(x)") }
     }

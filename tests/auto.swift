@@ -38,7 +38,10 @@ import AppKit
         busy = true; s.arrive(2, "在不在呀"); spin(8); ok(s.sent.count == 1, "person at the window: hands off"); busy = false
         spin(25) { s.sent.count == 2 }; ok(s.sent.count == 2 && s.sent.last?.0 == "CN002测试", "  goes on afterwards, in the right group", (s.sent, m.log))
         spin(4); ok(!m.drafts.contains { $0.quote.contains("网址") }, "ignored by the user: not proposed again", m.drafts.map(\.quote))
-        m.stop(); s.arrive(2, "还在吗"); spin(8); ok(s.sent.count == 2, "stopped: nothing more")
+        let h = s.sent.count; s.arrive(2, "@冒冒催表格"); spin(20) { s.sent.count == h + 1 }; spin(4); ok(s.sent.last?.1 == "这个我发不了" && m.drafts.isEmpty, "a promise: written again, honestly", (s.sent, m.drafts.map(\.reply)))
+        s.arrive(2, "@冒冒嘴硬的表格"); spin(20) { m.drafts.count == 1 }; spin(5); ok(s.sent.count == h + 1 && m.drafts.first?.note.contains("做不到") == true, "  promised again: waits for the user", (s.sent, m.drafts.map(\.note), m.log.first ?? ""))
+        if let d = m.drafts.first { m.ignore(d) }
+        m.stop(); s.arrive(2, "还在吗"); spin(8); ok(s.sent.count == h + 1, "stopped: nothing more")
     case "slow": // the first request never ends, it only sends blanks
         DeepSeek.patience = (3, 0, 4)
         spin(30) { !s.sent.isEmpty }; let t = Date().timeIntervalSince(t0); ok(s.sent.count == 1 && t < 25, "DeepSeek hangs: asked again, answered", (s.sent, t, m.status, m.log)); print(String(format: "     after %.0fs", t))
@@ -58,13 +61,15 @@ import AppKit
         s.arrive(1, "老李|周末去哪玩"); spin(8); ok(s.sent.count == h1 + 2, "  somebody else is not", (s.sent.last ?? ("", ""), m.log.first ?? ""))
         s.arrive(2, "老王同学|这边开门吗"); spin(8); ok(s.sent.count == h1 + 2, "  nor the same person in another group", s.sent.last ?? ("", ""))
         s.arrive(1, "老王同学|@胖De.冒烟 你来不来"); spin(8); ok(s.sent.count == h1 + 2, "  nor when they turn to somebody else with an @", s.sent.last ?? ("", ""))
-        Assistant.goOn = 1; s.arrive(1, "老王同学|@冒冒有停车位吗"); spin(20) { s.sent.count > h1 + 2 }; spin(5); let tk2 = m.stats.total(.today).tokens
+        m.goesOn = false; let tk5 = m.stats.total(.today).tokens; s.arrive(1, "老王同学|停车方便吗"); spin(8); ok(s.sent.count == h1 + 2 && m.stats.total(.today).tokens == tk5, "  switched off: not answered, not asked", s.sent.last ?? ("", "")); m.goesOn = true
+        m.minutes = 0; ok(m.minutes == 1, "  at least a minute", m.minutes); m.minutes = 500; ok(m.minutes == 60 && UserDefaults.standard.integer(forKey: "reply.followMinutes") == 60, "  at most an hour, and kept", m.minutes); m.minutes = 1
+        Assistant.minute = 1; s.arrive(1, "老王同学|@冒冒有停车位吗"); spin(20) { s.sent.count > h1 + 2 }; spin(5); let tk2 = m.stats.total(.today).tokens
         s.arrive(1, "老王同学|收费不收费"); spin(8); ok(s.sent.count == h1 + 3 && m.stats.total(.today).tokens == tk2, "  nor after the time is over, and DeepSeek is not asked", (s.sent.last ?? ("", ""), m.log.first ?? ""))
         let old = try! JSONDecoder().decode(Stats.self, from: #"{"days":{"2026-12-29":{"held":0,"passed":25,"sent":7,"timed":7,"ignored":0,"looked":0,"seconds":88.7,"tokens":129505,"mentions":4,"groups":{"示例群":7}}}}"#.data(using: .utf8)!); ok(old.days["2026-12-29"]?.sent == 7, "  numbers from before are kept")
     default: // something new keeps coming
         var c = 0; s.onShot = { c += 1; if c % 5 == 0, $0.chats[1].msgs.count < 60 { $0.arrive(1, "热闹的群\(c)") } }
         spin(50) { s.sent.count >= 1 }; ok(s.sent.count >= 1, "busy group: still gets an answer", m.log); print(String(format: "     after %.0fs", Date().timeIntervalSince(t0)))
     }
-    m.stop(); try? FileManager.default.removeItem(at: key); for k in ["on", "auto", "autoAll", "when", "web", "stats", "groups", "about"] { UserDefaults.standard.removeObject(forKey: "reply." + k) }
+    m.stop(); try? FileManager.default.removeItem(at: key); for k in ["on", "auto", "autoAll", "when", "web", "stats", "groups", "about", "follow", "followMinutes"] { UserDefaults.standard.removeObject(forKey: "reply." + k) }
     print(fails == 0 ? "ALL OK" : "\(fails) FAILED")
 } }

@@ -60,6 +60,9 @@ final class Assistant: ObservableObject, @unchecked Sendable {
     @Published var autoAll: Bool { didSet { save("reply.autoAll", autoAll) } }
     /// Take part in conversation, not only answer what is asked.
     @Published var when: DeepSeek.When { didSet { save("reply.when", when.rawValue) } }
+    /// Mode "only @": somebody who was answered may go on for some minutes without another @.
+    @Published var goesOn: Bool { didSet { save("reply.follow", goesOn) } }
+    @Published var minutes: Int { didSet { let n = min(max(1, minutes), 60); if n != minutes { minutes = n }; save("reply.followMinutes", n) } }
     /// Look things up on the web when a question needs it.
     @Published var web: Bool { didSet { save("reply.web", web) } }
     @Published var stats = Stats.load() { didSet { stats.save() } }
@@ -95,6 +98,8 @@ final class Assistant: ObservableObject, @unchecked Sendable {
         let u = UserDefaults.standard // up to 0.1.7 there was only "join in" or not
         when = u.string(forKey: "reply.when").flatMap(DeepSeek.When.init) ?? (u.object(forKey: "reply.join") as? Bool == false ? .needed : .chat)
         web = u.object(forKey: "reply.web") as? Bool ?? true
+        goesOn = u.object(forKey: "reply.follow") as? Bool ?? true
+        minutes = min(max(1, u.object(forKey: "reply.followMinutes") as? Int ?? 3), 60)
         load(keyFile)
     }
     /// Again when the machine starts: the window may have been opened before the place of the key was known.
@@ -176,7 +181,7 @@ final class Assistant: ObservableObject, @unchecked Sendable {
         looking = true; urgent(false)
         let watch = self.watch, quick = when == .at, names = Reader.nicks(about)
         let deep = asking.isEmpty && todo.isEmpty
-        let going = follow.filter { $0.value.contains { $0.until > Date() } }.map(\.key)
+        let going = follow.filter { $0.value.contains { goes($0) } }.map(\.key)
         work.async {
             var end: String?
             self.hold(true)
@@ -230,7 +235,7 @@ final class Assistant: ObservableObject, @unchecked Sendable {
         let about = self.about, when = self.when, web = self.web, before = self.before[k] ?? ""
         let done = (self.done[k] ?? []).map { "\($0.to) → \($0.text)" }
         let queued = auto ? drafts.filter { Names.norm($0.group) == k }.map { "\($0.quote) → \($0.reply)" } : []
-        let people = when == .at ? (follow[k] ?? []).filter { $0.until > c.noticed }.map(\.name) : []
+        let people = when == .at ? (follow[k] ?? []).filter { goes($0, c.noticed) }.map(\.name) : []
         minds.async {
             var ai = ai, tokens = 0, away = 0.0 // away: spent opening pictures
             ai.used = { tokens += $0 }
@@ -298,6 +303,7 @@ final class Assistant: ObservableObject, @unchecked Sendable {
             if c.partial { d.note = "新消息太多，只读了最近 \(c.images.count) 屏" }
             if auto {
                 if Limits.risky(r.text) { d.note = "回复里有链接或长号码，没有自动发，等你确认" }
+                else if Limits.promises(r.text) { d.note = "回复里答应了做不到的事，没有自动发，等你确认" }
                 else if r.text.contains("\n") || r.text.count > 200 { d.note = "回复太长，没有自动发，等你确认" }
                 else { d.auto = true }
             }
@@ -328,9 +334,9 @@ final class Assistant: ObservableObject, @unchecked Sendable {
         return false
     }
 
-    /// Mode "only @": how long somebody who was answered may go on without another @.
-    static var goOn = 180.0
-    private var follow: [String: [(name: String, until: Date)]] = [:] // main thread, by chat
+    private var follow: [String: [(name: String, at: Date)]] = [:] // main thread, by chat: whose @ was answered, and when
+    static var minute = 60.0
+    private func goes(_ f: (name: String, at: Date), _ now: Date = Date()) -> Bool { goesOn && now < f.at.addingTimeInterval(Double(minutes) * Assistant.minute) }
 
     private static let dropped = "（用户选择不回）"
     func ignore(_ d: Draft) {
@@ -358,7 +364,7 @@ final class Assistant: ObservableObject, @unchecked Sendable {
                     if let i { self.drafts.remove(at: i) }
                     self.remember(key, d.quote, text)
                     if d.at, let n = Reader.sender(d.quote) {
-                        self.follow[key] = (self.follow[key] ?? []).filter { $0.until > Date() && !Reader.person($0.name, n) } + [(n, Date().addingTimeInterval(Assistant.goOn))]
+                        self.follow[key] = (self.follow[key] ?? []).filter { $0.at > Date().addingTimeInterval(-3600) && !Reader.person($0.name, n) } + [(n, Date())]
                     }
                     self.stats.add {
                         $0.sent += 1; $0.groups[d.group, default: 0] += 1
@@ -409,7 +415,7 @@ struct AssistantView: View {
                 }
             }
             if !m.keyNote.isEmpty { Text(m.keyNote).foregroundStyle(.orange).font(.callout) }
-            box("要看的群", "每行一个，写群名里独有的部分即可，如 CN001；CN* 是所有 CN 开头的群", $m.groups, 54)
+            box("要看的群", "每行一个，写群名里独有的部分即可，如 CN001；只写 CN 就是所有带 CN 的群", $m.groups, 54)
             box("补充说明", "写上你的群昵称，别人 @ 你时才认得出。如：我叫小王，说话简短", $m.about, 40)
             HStack(alignment: .top) {
                 Text("什么时候回").frame(width: 96, alignment: .leading)
@@ -419,7 +425,15 @@ struct AssistantView: View {
                         Text("只回需要我回的").tag(DeepSeek.When.needed)
                         Text("只回 @我 的").tag(DeepSeek.When.at)
                     }.pickerStyle(.radioGroup).horizontalRadioGroupLayout().labelsHidden()
-                    if m.when == .at { Text("回过 @ 之后 3 分钟内，同一个人不带 @ 的追问也回。没人 @ 你的群不点开").font(.caption).foregroundStyle(.secondary) }
+                    if m.when == .at {
+                        HStack(spacing: 6) {
+                            Toggle("接着回追问，回过 @ 之后", isOn: $m.goesOn)
+                            TextField("", value: $m.minutes, format: .number).multilineTextAlignment(.trailing).frame(width: 40).disabled(!m.goesOn)
+                            Stepper("", value: $m.minutes, in: 1...60).labelsHidden().disabled(!m.goesOn)
+                            Text("分钟内").foregroundStyle(m.goesOn ? .primary : .secondary)
+                        }
+                        Text(m.goesOn ? "同一个人不带 @ 接着说的也回；再 @ 一次重新计时。没人 @ 你的群不点开" : "只回带 @ 的消息。没人 @ 你的群不点开").font(.caption).foregroundStyle(.secondary)
+                    }
                     if m.when == .at && m.about.isEmpty { Text("先在“补充说明”里写上你的群昵称，否则认不出谁在 @ 你").font(.caption).foregroundStyle(.orange) }
                 }
             }
