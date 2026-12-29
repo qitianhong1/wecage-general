@@ -87,11 +87,17 @@ final class Screen {
     /// The button turns green once there is something to send.
     var canSend: Bool { let c = rgb(Int((W - 65) * s), Int((H - 32) * s)); return c.1 > 150 && c.0 < 90 && c.2 < 160 }
 
-    struct Row { let name: String, unread: Bool, x: Int, y: Int, called: Bool } // called: WeChat shows "[有人@我]"
+    struct Row { let name: String, unread: Bool, x: Int, y: Int, called: Bool // called: WeChat shows "[有人@我]"
+        var preview = "", time = "", back = 0 // back: how light the background is; pinned chats are darker
+        /// Changes with every new message.
+        var sig: String { Names.norm(name) + "|" + Names.norm(preview) + "|" + time }
+        /// The list shows the time for today, 昨天 for the day before, then a weekday or a date.
+        var old: Bool { time.range(of: #"星期|周|月|\d\s*[/-]\s*\d"#, options: .regularExpression) != nil } }
     /// Chats in the visible part of the list. Names are dark (white in the open chat's row); previews are grey and left out.
     lazy var rows: [Row] = {
         guard let x = split else { return [] }
-        let all = words(rect(112, 82, x - 4, H - 2))
+        // The time stands close to the end of a long name, and read together they become one word.
+        let all = words(rect(112, 82, x - 49, H - 2)), times = words(rect(x - 49, 82, x - 4, H - 2))
         return all.compactMap { t in
             guard t.box.minX < 126 * s, t.box.height > 9 * s else { return nil }
             var dark = 255, light = 0
@@ -108,10 +114,23 @@ final class Screen {
             for yy in Int((cy - 19) * s)..<Int((cy + 3) * s) {
                 for xx in Int(109.8 * s)..<Int(116 * s) { let c = rgb(xx, yy); if c.0 > 225, c.1 < 120, c.2 < 120 { red += 1 } }
             }
-            let called = all.contains { $0.box.midY > t.box.midY + 8 * s && $0.box.midY < t.box.midY + 34 * s && $0.text.contains("有人") && $0.text.contains("我") }
-            return Row(name: t.text, unread: Double(red) / (s * s) > 7, x: Int(200 * s), y: Int(t.box.midY + 8 * s), called: called)
+            let below = all.filter { $0.box.midY > t.box.midY + 8 * s && $0.box.midY < t.box.midY + 34 * s }
+            let called = below.contains { $0.text.contains("有人") && $0.text.contains("我") }
+            let time = times.first { abs($0.box.midY - t.box.midY) < 7 * s }?.text ?? ""
+            return Row(name: t.text, unread: Double(red) / (s * s) > 7, x: Int(200 * s), y: Int(t.box.midY + 8 * s), called: called,
+                       preview: below.map(\.text).joined(), time: time, back: rgb(Int((x - 8) * s), Int(t.box.midY + 10 * s)).0)
         }
     }()
+    /// A fingerprint of the chat list, to see whether it has moved.
+    lazy var side: [Int] = stride(from: Int(84 * s), to: h - 4, by: 6).map { y in
+        stride(from: Int(112 * s), to: Int(((split ?? 300) - 50) * s), by: 3).reduce(0) { let c = rgb($1, y); return $0 + (c.0 + c.1 + c.2 < 450 ? $1 : 0) } // where, not only how many: rows look alike
+    }
+    static func slid(_ a: Screen, _ b: Screen) -> Bool {
+        a.side.count != b.side.count || zip(a.side, b.side).filter { $0 != $1 }.count > a.side.count / 12
+    }
+    /// Chats end well above the lower edge: the whole list is on the screen.
+    var listShort: Bool { rows.last.map { Double($0.y) < (H - 130) * s } ?? true }
+    var listHeight: Double { H - 84 } // points
     var listPoint: (Int, Int) { (Int(200 * s), Int(H * 0.6 * s)) }
 
     /// The group's side panel covers part of the chat; the send button (grey or green) is hidden then.
@@ -366,9 +385,10 @@ enum Names {
             switch c { case "o": return "0"; case "l", "i": return "1"; default: return Character(c) }
         })
     }
-    /// "CN00" must not find "CN001".
+    /// "CN00" must not find "CN001"; "CN*" finds every name that begins with CN.
     static func has(_ whole: String, _ part: String) -> Bool {
         let a = norm(whole), b = norm(part)
+        if let e = part.last, "*＊".contains(e) { return !b.isEmpty && a.hasPrefix(b) }
         guard !b.isEmpty, let r = a.range(of: b) else { return false }
         if let l = b.last, l.isNumber, r.upperBound < a.endIndex, a[r.upperBound].isNumber { return false }
         return true
@@ -379,6 +399,16 @@ enum Names {
         guard let e = shown.last, "….．。,".contains(e) else { return false }
         let n = norm(shown)
         return n.count >= 6 && norm(want).hasPrefix(n)
+    }
+    /// Whether a row of the list is the chat with this title. Digits tell shops apart, so they must be right.
+    static func row(_ shown: String, is title: String) -> Bool {
+        let n = norm(shown), k = norm(title)
+        guard !n.isEmpty, !k.isEmpty else { return false }
+        if n == k { return true }
+        let d = n.filter(\.isNumber), short = n.count >= 8 || shown.last.map { "….．。,".contains($0) } ?? false // the "…" is not always recognised
+        let e = k.filter(\.isNumber)
+        guard short ? e.hasPrefix(d) : e == d && abs(n.count - k.count) <= 2 else { return false }
+        return alike(n, String(k.prefix(n.count))) > 0.75
     }
     /// How alike two texts are, 0...1 (longest common subsequence).
     static func alike(_ x: String, _ y: String) -> Double {
@@ -449,6 +479,16 @@ final class Reader {
     static let maxPages = 6, firstPages = 8
     /// Only messages with an @ matter: on a first visit the newest screen is enough, unless WeChat says that unread ones are above it.
     var quick = false
+    /// With `quick`, only chats with an @ are opened, and these, where somebody who was answered may go on without one.
+    var going: [String] = []
+    /// The user's names, in case somebody typed the @ by hand: WeChat does not mark that.
+    var names: [String] = []
+    /// Rows of the list as last looked through. New messages move a chat to the top, so below a row that is still the same nothing has changed.
+    private var known: Set<String> = []
+    private var through = Date.distantPast, top = Date.distantPast // last looked at to the end; last seen from its beginning
+    private var turn = 6 // how far to turn the wheel for a page of the list, learned
+    /// Somebody else may have moved the list.
+    func lost() { top = .distantPast }
     private var notches = 2 // how far to turn the wheel for a page, learned while reading
     static let firstCount = 22 // about 20 whole ones; the oldest may be cut off
     /// Chats that were opened (so no longer marked unread) but not read to the end.
@@ -607,37 +647,132 @@ final class Reader {
         return try chat()
     }
 
-    /// Watched chats with something new, handed over one by one. Opening a chat clears its unread mark.
-    func fresh(_ watch: [String], found give: (Chat) -> Void) throws {
+    private func wanted(_ r: Screen.Row, _ watch: [String]) -> Bool {
+        guard r.unread, watch.contains(where: { Names.row(r.name, $0) }) else { return false }
+        return !quick || r.called || going.contains { Names.row(r.name, is: $0) } || names.contains { Names.norm(r.preview).contains($0) }
+    }
+
+    /// The list after a turn of the wheel, once it stands still. Nil when it did not move.
+    private func slide(_ v: Screen, _ n: Int) throws -> Screen? {
+        guard !interrupted() else { throw Problem(Reader.interruption) }
+        try hands.scroll(v.listPoint.0, v.listPoint.1, n)
+        usleep(100_000)
+        var a = Screen(try hands.shot(), scale: scale)
+        for _ in 0..<10 {
+            usleep(100_000)
+            let b = Screen(try hands.shot(), scale: scale), moving = Screen.slid(a, b)
+            a = b
+            if !moving { break }
+        }
+        guard a.split != nil else { throw Problem("没有看到微信主界面（可能还没登录）") }
+        guard Screen.slid(v, a) else { return nil }
+        _ = a.rows
+        try readable(a)
+        return a
+    }
+    /// How far the list has moved up between two looks, in points, judged by the rows in both. New messages push rows down a
+    /// little meanwhile. Nil when no row is in both.
+    private func shift(_ a: Screen, _ b: Screen) -> Double? {
+        let there = Dictionary(b.rows.map { (Names.norm($0.name), $0.y) }, uniquingKeysWith: { x, _ in x })
+        let d = a.rows.compactMap { r in there[Names.norm(r.name)].map { Double(r.y - $0) / scale } }.sorted()
+        return d.isEmpty ? nil : d[d.count / 2]
+    }
+    private func listTop(_ from: Screen, far: Bool = false) throws -> Screen {
+        var v = from
+        for i in 0..<14 {
+            guard let n = try slide(v, i > 0 ? -40 : far ? -20 : -6) else { break }
+            let d = shift(v, n)
+            v = n
+            if let d, d > -250 { break } // even the shortest turn moves it further than that, unless it is at the top
+        }
+        top = Date()
+        return v
+    }
+    /// The next page of the list, overlapping the one before. Nil at the end.
+    private func listDown(_ v: Screen) throws -> Screen? {
+        top = .distantPast
+        guard var n = try slide(v, turn) else { return nil }
+        if let d = shift(v, n) {
+            if d < 30 { return nil }
+            // A faster turn moves more per notch.
+            if d > v.listHeight * 0.15 { turn = min(max(4, Int((Double(turn) * (v.listHeight * 0.7 / d).squareRoot()).rounded())), turn + 2) }
+            return n
+        }
+        turn = max(4, turn - 2) // too far: back until it joins up
+        for _ in 0..<4 {
+            guard let b = try slide(n, -4) else { break }
+            n = b
+            if shift(v, n) != nil { break }
+        }
+        return n
+    }
+
+    /// Watched chats with something new, handed over one by one. Opening a chat clears its unread mark. Stops early when `enough`:
+    /// an answer is ready and should go out first; the rest is found again next time. `deep`: the list may be turned; not
+    /// while an answer is on its way, which would have to find its chat again.
+    func fresh(_ watch: [String], deep: Bool = true, enough: () -> Bool = { false }, found give: (Chat) -> Void) throws {
         func found(_ c: Chat, _ v: Screen, _ called: Bool = false) {
             var c = c
-            c.called = called || v.rows.contains { r in r.called && watch.contains { Names.has(c.title, $0) && Names.row(r.name, $0) } }
+            c.called = called || v.rows.contains { r in r.called && Names.row(r.name, is: c.title) }
             give(c)
         }
         try clear()
         var v = try look()
         if let c = try current(v, watch) { found(c, v) }
         for t in unfinished where watch.contains(where: { Names.has(t, $0) }) {
+            if enough() { return }
             guard !interrupted() else { throw Problem(Reader.interruption) }
             do { _ = try open(t) } catch { unfinished.removeAll { $0 == t }; throw error }
             if let c = try chat() { found(c, v) }
         }
+        if enough() { return }
         v = try look()
         if v.rows.isEmpty { throw Problem("这次没认出聊天列表，稍后重试") }
         try readable(v)
-        for r in v.rows where r.unread {
-            guard let name = watch.first(where: { Names.row(r.name, $0) }) else { continue }
-            // Rows move when messages arrive, so find it again right before the click; and a message may just have
-            // arrived in the chat we are about to leave.
-            v = try look()
-            if let c = try current(v, watch) { found(c, v); v = try look() }
-            guard let now = v.rows.first(where: { $0.unread && Names.row($0.name, name) }) else { continue }
-            guard !interrupted() else { throw Problem(Reader.interruption) }
-            try hands.click(now.x, now.y)
-            guard let o = try arrived({ Names.has($0.title, name) }) else { continue }
-            v = o
-            stale.remove(Names.norm(v.title))
-            if let c = try chat() { found(c, v, now.called) }
+        if deep, Date().timeIntervalSince(top) > 60 { v = try listTop(v, far: top == .distantPast) }
+        let all = Date().timeIntervalSince(through) > 900
+        var seen: [String] = [], page = 0, opened = 0
+        while true {
+            var tried: Set<String> = []
+            while let r = v.rows.first(where: { wanted($0, watch) && !tried.contains(Names.norm($0.name)) }) {
+                tried.insert(Names.norm(r.name))
+                // Rows move when messages arrive, so find it again right before the click; and a message may just have
+                // arrived in the chat we are about to leave.
+                v = try look()
+                if let c = try current(v, watch) { found(c, v); if enough() { return }; v = try look() }
+                guard let now = v.rows.first(where: { Names.norm($0.name) == Names.norm(r.name) && wanted($0, watch) }) else { continue }
+                guard !interrupted() else { throw Problem(Reader.interruption) }
+                let from = Names.norm(v.title)
+                try hands.click(now.x, now.y)
+                opened += 1
+                if let o = try arrived({ Names.row(now.name, is: $0.title) }) {
+                    guard watch.contains(where: { Names.has(o.title, $0) }) else { v = try look(); continue }
+                    stale.remove(Names.norm(o.title))
+                    if let c = try chat() { found(c, o, now.called) }
+                } else {
+                    // The list moved under the click. Whatever is open now has lost its unread mark, so it is read as well.
+                    v = try look()
+                    guard Names.norm(v.title) != from, watch.contains(where: { Names.has(v.title, $0) }) else { continue }
+                    if let c = try chat() { found(c, v) }
+                }
+                if enough() { return }
+                v = try look()
+            }
+            // Pinned chats stay on top whatever happens, so they prove nothing. The last row is not one of them.
+            let plain = v.rows.filter { abs($0.back - (v.rows.last?.back ?? 0)) < 4 }
+            let same = plain.filter { known.contains($0.sig) }.count
+            seen += v.rows.map(\.sig)
+            var next: Screen?
+            let end = v.listShort || (!all && same >= 3) || plain.filter(\.old).count >= 2 || page == 40
+            if !end {
+                if !deep || opened > 0 || (!all && enough()) { return }
+                next = try listDown(v)
+            }
+            if let n = next { v = n; page += 1; continue }
+            if all { known = []; through = Date() }
+            known.formUnion(seen)
+            if page > 0, opened == 0 { _ = try listTop(v, far: true) }
+            return
         }
     }
 
@@ -712,16 +847,26 @@ final class Reader {
         if same(v) { return v }
         // The list shortens long names, so compare beginnings; the title decides.
         let key = Names.norm(group)
-        for page in 0..<7 {
-            if page == 0 { try hands.scroll(v.listPoint.0, v.listPoint.1, -50) } else { try hands.scroll(v.listPoint.0, v.listPoint.1, 6) }
-            usleep(500_000)
-            v = try look()
+        func pick() throws -> Screen? {
             for r in v.rows {
                 let n = Names.norm(r.name)
-                guard n.count >= min(4, key.count), key.hasPrefix(n) || n.hasPrefix(key) || key.hasPrefix(String(n.dropLast())) else { continue }
+                guard n.count >= min(4, key.count), key.hasPrefix(n) || n.hasPrefix(key) || key.hasPrefix(String(n.dropLast())) || Names.row(r.name, is: group) else { continue }
                 try hands.click(r.x, r.y)
                 if let o = try arrived(same) { return o }
             }
+            return nil
+        }
+        if let o = try pick() { return o } // mostly it is in sight
+        for _ in 0..<2 where !v.listShort { // or pushed down since it was read
+            guard let n = try listDown(v) else { break }
+            v = n
+            if let o = try pick() { return o }
+        }
+        v = try listTop(v, far: top == .distantPast)
+        for _ in 0..<40 {
+            if let o = try pick() { return o }
+            guard !v.listShort, let n = try listDown(v) else { break }
+            v = n
         }
         throw Problem("没找到群“\(group)”，没有发送")
     }

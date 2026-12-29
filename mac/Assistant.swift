@@ -73,8 +73,8 @@ final class Assistant: ObservableObject, @unchecked Sendable {
     private var reader: Reader? // main thread; used on `work`
     private var timer: Timer?
     private var looking = false
-    private var before: [String: String] = [:] // work queue: text of each chat as last read
-    private var todo: [Reader.Chat] = [] // work queue: read, but DeepSeek has not answered yet
+    private var before: [String: String] = [:] // text of each chat as last read
+    private var todo: [Reader.Chat] = [] // read, but DeepSeek has not been asked yet
     /// True while a person is using the WeChat window: chats must not be switched under their hands.
     var personBusy: () -> Bool = { false }
     /// True from the first to the last step of a round or a send, so the local API stays out of it.
@@ -163,68 +163,112 @@ final class Assistant: ObservableObject, @unchecked Sendable {
         if log.count > 40 { log.removeLast() }
     }
     private func hold(_ v: Bool) { lock.lock(); handsOn = v; lock.unlock() }
+    private var pressing = false // something waits for the window: an answer to send, a picture to open
+    private func urgent(_ v: Bool) { lock.lock(); pressing = v; lock.unlock() }
+    private func isUrgent() -> Bool { lock.lock(); defer { lock.unlock() }; return pressing }
 
+    /// Looks at the window, reads what is new and hands it over. Meanwhile DeepSeek works on what was read before.
     private func round() {
-        guard on, !looking, sending == nil, let reader, let ai else { return }
-        if personBusy() { status = Reader.interruption; return }
+        guard on, !looking, sending == nil, let reader else { return }
+        if personBusy() { status = Reader.interruption; work.async { reader.lost() }; return }
+        think()
         if sendNext() { return }
-        looking = true
-        let watch = self.watch, about = self.about, when = self.when, web = self.web
-        let done = self.done.mapValues { $0.map { "\($0.to) → \($0.text)" } }
-        let follow = self.follow
-        let queued = auto ? Dictionary(grouping: drafts) { Names.norm($0.group) }.mapValues { $0.map { "\($0.quote) → \($0.reply)" } } : [:]
+        looking = true; urgent(false)
+        let watch = self.watch, quick = when == .at, names = Reader.nicks(about)
+        let deep = asking.isEmpty && todo.isEmpty
+        let going = follow.filter { $0.value.contains { $0.until > Date() } }.map(\.key)
         work.async {
-            var ai = ai, tokens = 0, skipped = 0
-            ai.used = { tokens += $0 }
-            var end = "运行中", results: [(Reader.Chat, DeepSeek.Answer)] = []
-            func say(_ t: String) { DispatchQueue.main.async { if self.on { self.status = t } } }
+            var end: String?
             self.hold(true)
-            reader.quick = when == .at
-            do {
-                try reader.fresh(watch) { c in
-                    self.todo.removeAll { $0.title == c.title }
-                    self.todo.append(c)
-                }
-            } catch { end = error.localizedDescription }
+            reader.quick = quick; reader.names = names; reader.going = going
+            do { try reader.fresh(watch, deep: deep, enough: self.isUrgent) { c in DispatchQueue.main.async { self.got(c) } } } catch { end = error.localizedDescription }
             self.hold(false)
-            self.todo.removeAll { c in !watch.contains { Names.has(c.title, $0) } }
-            for c in self.todo {
-                let k = Names.norm(c.title)
-                // Only messages with an @ are answered: without one there is nothing to ask DeepSeek, which costs time and money.
-                let people = when == .at ? (follow[k] ?? []).filter { $0.until > c.noticed }.map(\.name) : []
-                if when == .at, !c.called, !Reader.mentioned(self.before[k] ?? "", c.text, about: about), !Reader.spoke(people, self.before[k] ?? "", c.text) {
-                    skipped += 1
-                    self.before[k] = Reader.history(self.before[k] ?? "", c.text)
-                    self.todo.removeAll { $0.title == c.title }
-                    continue
-                }
-                say("DeepSeek 正在看“\(c.title)”…")
-                do {
-                    let t0 = Date()
-                    var away = 0.0 // spent opening pictures
-                    ai.view = { n in
-                        say("正在看“\(c.title)”里的图片…")
-                        let t = Date()
-                        self.hold(true); defer { self.hold(false); away += Date().timeIntervalSince(t) }
-                        do { return try reader.view(c, n) } catch {
-                            if error.localizedDescription == Reader.interruption { throw error } // later
-                            return nil // answered by the small picture
-                        }
-                    }
-                    var a = try ai.ask(c, about: about, when: when, web: web, before: self.before[k] ?? "", done: done[k] ?? [], queued: queued[k] ?? [], follow: people)
-                    a.took = Date().timeIntervalSince(t0) - away
-                    results.append((c, a))
-                    self.before[k] = Reader.history(self.before[k] ?? "", c.text)
-                    self.todo.removeAll { $0.title == c.title }
-                } catch { end = error.localizedDescription; break } // asked again next round
-            }
             DispatchQueue.main.async {
                 self.looking = false
-                if tokens > 0 || skipped > 0 { self.stats.add { $0.tokens += tokens; $0.skipped = ($0.skipped ?? 0) + skipped } }
                 guard self.on else { return }
-                for (c, a) in results { self.take(c, a) }
                 let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-                self.status = "\(end)（\(f.string(from: Date()))）"
+                let busy = self.asking.count, text = end ?? (Date() < self.rest ? self.trouble : busy > 0 ? "DeepSeek 正在看 \(busy) 个群" : "运行中")
+                self.status = "\(text)（\(f.string(from: Date()))）"
+                self.sendNext()
+            }
+        }
+    }
+
+    /// Chats are thought about several at a time, but each by itself in order. All of this on the main thread.
+    static let atOnce = 4
+    private var asking: Set<String> = []
+    private var rest = Date.distantPast, trouble = "" // after a problem, a pause
+    private let minds = DispatchQueue(label: "assistant.minds", attributes: .concurrent)
+
+    private func got(_ c: Reader.Chat) {
+        guard on else { return }
+        put(c)
+        think()
+    }
+    /// A newer reading replaces the one that is still waiting.
+    private func put(_ c: Reader.Chat) {
+        var c = c
+        if todo.contains(where: { $0.title == c.title && $0.called }) { c.called = true }
+        todo.removeAll { $0.title == c.title }
+        todo.append(c)
+    }
+    private func think() {
+        guard on, let ai, let reader, Date() > rest, !personBusy() else { return }
+        let watch = self.watch
+        todo.removeAll { c in !watch.contains { Names.has(c.title, $0) } }
+        for c in todo {
+            let k = Names.norm(c.title)
+            guard asking.count < Assistant.atOnce else { return }
+            // What was read last builds on the answer before it: that one goes out first.
+            guard !asking.contains(k), !drafts.contains(where: { $0.auto && Names.norm($0.group) == k }) else { continue }
+            todo.removeAll { $0.title == c.title }
+            asking.insert(k)
+            ask(c, k, ai, reader)
+        }
+    }
+    private func ask(_ c: Reader.Chat, _ k: String, _ ai: DeepSeek, _ reader: Reader) {
+        let about = self.about, when = self.when, web = self.web, before = self.before[k] ?? ""
+        let done = (self.done[k] ?? []).map { "\($0.to) → \($0.text)" }
+        let queued = auto ? drafts.filter { Names.norm($0.group) == k }.map { "\($0.quote) → \($0.reply)" } : []
+        let people = when == .at ? (follow[k] ?? []).filter { $0.until > c.noticed }.map(\.name) : []
+        minds.async {
+            var ai = ai, tokens = 0, away = 0.0 // away: spent opening pictures
+            ai.used = { tokens += $0 }
+            ai.view = { n in
+                let t = Date()
+                defer { away += Date().timeIntervalSince(t) }
+                self.urgent(true) // the window is needed: reading stops after the chat it is at
+                return try self.work.sync {
+                    self.hold(true); defer { self.hold(false) }
+                    do { return try reader.view(c, n) } catch {
+                        if error.localizedDescription == Reader.interruption { throw error } // later
+                        return nil // answered by the small picture
+                    }
+                }
+            }
+            // Only messages with an @ are answered: without one there is nothing to ask DeepSeek, which costs time and money.
+            let skip = when == .at && !c.called && !Reader.mentioned(before, c.text, about: about) && !Reader.spoke(people, before, c.text)
+            let t0 = Date()
+            let r: Result<DeepSeek.Answer?, Error> = Result {
+                if skip { return nil }
+                var a = try ai.ask(c, about: about, when: when, web: web, before: before, done: done, queued: queued, follow: people)
+                a.took = Date().timeIntervalSince(t0) - away
+                return a
+            }
+            let now = Reader.history(before, c.text)
+            DispatchQueue.main.async {
+                self.asking.remove(k)
+                if tokens > 0 || skip { self.stats.add { $0.tokens += tokens; $0.skipped = ($0.skipped ?? 0) + (skip ? 1 : 0) } }
+                switch r {
+                case .success(let a):
+                    self.before[k] = now
+                    guard self.on else { return }
+                    if let a { self.take(c, a); self.urgent(true) }
+                case .failure(let e): // asked again after a moment, unless there is a newer reading by then
+                    self.trouble = e.localizedDescription; self.rest = Date().addingTimeInterval(2)
+                    if self.todo.contains(where: { $0.title == c.title }) { if c.called, let i = self.todo.firstIndex(where: { $0.title == c.title }) { self.todo[i].called = true } } else { self.todo.insert(c, at: 0) }
+                }
+                self.think()
                 self.sendNext()
             }
         }
@@ -365,7 +409,7 @@ struct AssistantView: View {
                 }
             }
             if !m.keyNote.isEmpty { Text(m.keyNote).foregroundStyle(.orange).font(.callout) }
-            box("要看的群", "每行一个，写群名里独有的部分即可，如 CN001", $m.groups, 54)
+            box("要看的群", "每行一个，写群名里独有的部分即可，如 CN001；CN* 是所有 CN 开头的群", $m.groups, 54)
             box("补充说明", "写上你的群昵称，别人 @ 你时才认得出。如：我叫小王，说话简短", $m.about, 40)
             HStack(alignment: .top) {
                 Text("什么时候回").frame(width: 96, alignment: .leading)
@@ -375,7 +419,7 @@ struct AssistantView: View {
                         Text("只回需要我回的").tag(DeepSeek.When.needed)
                         Text("只回 @我 的").tag(DeepSeek.When.at)
                     }.pickerStyle(.radioGroup).horizontalRadioGroupLayout().labelsHidden()
-                    if m.when == .at { Text("回过 @ 之后 3 分钟内，同一个人不带 @ 的追问也回").font(.caption).foregroundStyle(.secondary) }
+                    if m.when == .at { Text("回过 @ 之后 3 分钟内，同一个人不带 @ 的追问也回。没人 @ 你的群不点开").font(.caption).foregroundStyle(.secondary) }
                     if m.when == .at && m.about.isEmpty { Text("先在“补充说明”里写上你的群昵称，否则认不出谁在 @ 你").font(.caption).foregroundStyle(.orange) }
                 }
             }
@@ -390,7 +434,7 @@ struct AssistantView: View {
                 Text("联网").frame(width: 96, alignment: .leading)
                 Toggle("天气、新闻这类问题先上网查再回", isOn: $m.web)
             }
-            Text("这些群的聊天截图会发给 DeepSeek 处理。要看清图片才能回时，会点开大图再关掉。看过的群，微信里的未读标记会消失。").font(.caption).foregroundStyle(.secondary)
+            Text("这些群的聊天截图会发给 DeepSeek 处理。要看清图片才能回时，会点开大图再关掉。点开过的群，微信里的未读标记会消失。").font(.caption).foregroundStyle(.secondary)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {

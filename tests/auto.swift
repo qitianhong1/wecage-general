@@ -46,8 +46,9 @@ import AppKit
         spin(4); let had = s.sent.count, t3 = Date(); s.arrive(1, "@冒冒卡住"); spin(20) { s.sent.count > had }; let d3 = Date().timeIntervalSince(t3); ok(s.sent.last?.1 == "回复卡住" && d3 < 12, "  hangs in a running conversation: asked again soon", (s.sent, d3)); print(String(format: "     after %.0fs", d3))
     case "at":
         m.about = "用户的昵称是“冒冒”。"
-        spin(8); s.arrive(1, "晚上吃什么"); spin(6); ok(s.sent.isEmpty && m.stats.total(.today).tokens == 0 && (m.stats.total(.today).skipped ?? 0) >= 1, "only @: others are not answered, DeepSeek not asked", (s.sent, m.stats.days))
+        spin(8); s.arrive(1, "晚上吃什么"); spin(6); ok(s.sent.isEmpty && m.stats.total(.today).tokens == 0 && s.visits.isEmpty && s.chats[1].unread == 4, "only @: a chat without one is not opened and stays unread", (s.sent, s.visits, m.stats.days))
         s.arrive(1, "@冒冒吃了没"); spin(20) { !s.sent.isEmpty }; spin(4); ok(s.sent.map(\.1) == ["回复吃了没"], "  the @ is", (s.sent, m.log))
+        s.arrive(1, "晚上吃什么"); let tk4 = m.stats.total(.today).tokens; spin(6); ok(s.sent.count == 1 && m.stats.total(.today).tokens == tk4 && (m.stats.total(.today).skipped ?? 0) >= 1, "  others in the open chat are not, DeepSeek not asked", (s.sent, m.stats.days))
         s.arrive(1, "@冒冒南京天气"); spin(20) { s.sent.count == 2 }; ok(s.sent.last?.1 == "不清楚" && m.stats.total(.today).looked == 0, "web off: nothing looked up", (s.sent, m.log))
         spin(5); let tk0 = m.stats.total(.today).tokens, n0 = s.sent.count; s.arrive(1, "@胖De.冒烟 你的bot能识图不"); spin(7); ok(s.sent.count == n0 && m.stats.total(.today).tokens == tk0, "  @ for somebody else: not answered, not asked", s.sent)
         let tk = m.stats.total(.today).tokens; s.arrive(1, "都散了吧"); spin(7); ok(m.stats.total(.today).tokens == tk, "  an answered @ still on the screen: not asked again", m.stats.days)

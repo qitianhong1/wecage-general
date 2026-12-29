@@ -80,7 +80,7 @@ struct Problem: LocalizedError { let t: String; init(_ s: String) { t = s }; var
         ok(Names.has("CN002很长名字会被截断", "很长的名字"), "的 skipped by the recogniser still matches")
     }
     if only == nil || only == "rest" { // only @ matters: a first visit reads one screen, but more when unread messages are above it
-        let s = Sim([.init(name: "CN001测试", msgs: msgs(40), unread: 2), .init(name: "CN002测试", msgs: msgs(40), unread: 15)]), r = Reader(s, scale: 2); r.quick = true
+        let s = Sim([.init(name: "CN001测试", msgs: msgs(40), unread: 2, called: true), .init(name: "CN002测试", msgs: msgs(40), unread: 15, called: true)]), r = Reader(s, scale: 2); r.quick = true
         let q = run(r, ["CN001", "CN002"]).got; ok(q.count == 2 && q[0].images.count == 1 && has(q[0], 1035...1039), "quick first visit: one screen", q.map(\.images.count))
         ok(q.count == 2 && has(q[1], 1025...1039), "  unread ones above it are read too", q.last?.text ?? "")
     }
@@ -101,6 +101,10 @@ struct Problem: LocalizedError { let t: String; init(_ s: String) { t = s }; var
         var l = Limits(); let t = Date(); ok(l.wait("G", t) == 0, "limits: first goes"); l.add("G", t)
         ok(l.wait("G", t + 1) == 1 && l.wait("G", t + 3) == 0 && l.wait("H", t + 1) == 0, "limits: 2 s apart, per group")
         for i in 1..<60 { l.add("G", t + Double(i) * 20) }; ok(l.wait("G", t + 700) == nil && l.wait("G", t + 3700) != nil, "limits: 60 an hour")
+        ok(Names.has("CN001示例某某店", "CN*") && Names.has("ＣＮ8店", "CN*") && !Names.has("示例CN001", "CN*") && !Names.has("x", "*"), "CN* finds every name beginning with CN")
+        ok(Names.row("CN001示例某某…", is: "CN001示例某某店分部") && !Names.row("CN001示例某某…", is: "CN002示例某某店分部") && !Names.row("CN00", is: "CN001") && Names.row("tests群", is: "tests群"), "a row and the title of its chat")
+        func old(_ t: String) -> Bool { Screen.Row(name: "x", unread: true, x: 0, y: 0, called: false, time: t).old }
+        ok(!["19:31", "8:05", "昨天", "昨天 19:31", "", "下午3:20"].contains(where: old) && ["星期五", "12/26", "2025/12/26"].allSatisfy(old), "how old a row of the list is")
         for x in ["看 http://a.b", "加我 13800138000", "去 abc.com 看", "6222 0212 3456 7890", "138 0013 8000", "单号 12345678", "0755-1234567"] { ok(Limits.risky(x), "held back: \(x)") }
         for x in ["马上可以取了", "2026 年 12 月 29 日", "100 块", "两件AB1234 50折 各500.25，总计2001，折后付款1000.50", "2001 1000 两个价", "2026-12-29 12:30", "Model 3 挺好的"] { ok(!Limits.risky(x), "fine: \(x)") }
     }

@@ -5,6 +5,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(s,*a): pass
     def do_POST(s):
         q=json.loads(s.rfile.read(int(s.headers['Content-Length']))); k=s.headers['Authorization'][7:]; n[k]=n.get(k,0)+1
+        if k=='real': __import__('time').sleep(3); k='auto' # as long as the real one takes
         if k=='slow':
             if n[k]==1 or ('卡住' in q['messages'][1]['content'][-1]['text'] and not n.get('hung')):
                 n['hung']=n[k]>1
