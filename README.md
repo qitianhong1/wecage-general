@@ -33,3 +33,7 @@ bash scripts/package.sh dmg
 ## 不要提交
 
 DeepSeek 密钥、本机接口令牌和微信数据都在 `~/Library/Application Support/WeChatCage`，不在项目里。测试数据请用假的群名和昵称。
+
+## 许可证
+
+本仓库的代码按 [MIT 许可证](LICENSE) 开源。微信由应用首次启动时从腾讯官网下载，虚拟机里的 Debian 软件包也各有自己的许可证，都不在 MIT 范围内。本项目与腾讯无关。
